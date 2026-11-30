@@ -12,9 +12,13 @@ export {
 } from "./config.js";
 
 export type {
+  SandboxDependencyCheck,
   SandboxPlatform,
   SandboxStatus,
+  WrappedCommand,
 } from "./controller.js";
+
+export { sandboxConfigFor } from "./controller.js";
 
 export {
   SandboxController,

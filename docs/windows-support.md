@@ -16,7 +16,7 @@ Terminal-mcp now supports Windows with cmd.exe as the default shell. The followi
 
 ```json
 // package.json
-"node-pty": "^1.2.0-beta.8"
+"node-pty": "^1.2.0-beta.18"
 ```
 
 This version includes prebuilt binaries for all platforms (Windows, macOS, Linux) on both x64 and arm64 architectures.
@@ -79,6 +79,70 @@ if (isWindows && !bannerShown && data.includes("⚡")) {
 session.write("\r");  // Not "\n"
 ```
 
+### 7. Sandbox Mode
+
+**Issue:** `--sandbox` used to be refused on Windows, and the wrapper ended in
+`/bin/sh -c <command>`, which does not exist there.
+
+**Solution:** `SandboxController` now asks `sandbox-runtime` for the
+requirements of the current platform (`checkDependenciesAsync`) instead of
+assuming Linux, and wraps to an **argv array** on Windows via
+`wrapWithSandboxArgv`, which must be spawned without a shell — a shell in
+between would re-expand the command and defeat the sandbox. macOS/Linux keep
+the string form run through `/bin/sh -c`.
+
+srt-win is never discovered on its own — the runtime only reads
+`windows.srtWin.path` — so the config now names the packaged
+`vendor/srt-win/<arch>/srt-win.exe` (`VENDORED_SRT_WIN_EXE`). Without that, the
+check failed with "no srt-win path configured" however well the backend was
+installed; the windows-latest CI job is what caught it.
+
+The command line is parsed by `cmd.exe /d /s /c` (the runtime's default inner
+shell) rather than by the user's shell, because `quoteShellArg` emits cmd rules.
+Pointing the wrapper at `pwsh`/`bash` instead would have it parse a cmd-quoted
+executable path, where a quoted path is a string expression and never a command.
+
+Known gaps in a sandboxed Windows session, both from the runtime's design of
+running the child as a separate `srt-sandbox` user:
+
+- The child starts from that user's fresh profile and receives only the
+  `--env` overlay the runtime builds (PATH, proxy, git config). Our prompt
+  customisation (`PROMPT` for cmd.exe, the `TERMINAL_MCP_*` banner variables)
+  does not reach it, so the sandboxed shell shows its default prompt.
+- Read-only paths are granted explicitly via `filesystem.allowRead`, since the
+  sandbox user does not inherit the caller's read access. The profile root
+  (`~`) is deliberately *not* granted: the one-time install already grants the
+  profile minus its exclusions, and a session grant that reached an exclusion
+  is refused at `initialize()`.
+- Because the child keeps that user's default prompt, the `⚡` marker the
+  startup banner waits for never appears, so a sandboxed Windows session does
+  not print the banner or its socket path.
+- A `--shell` path containing a `%NAME%` segment is refused: `cmd.exe` expands
+  it even inside quotes, which would launch a different executable.
+- A `--shell` path containing a space is refused too. The invocation goes
+  through node-pty -> srt-win argv -> `cmd.exe /c`, and node-pty hands an
+  argument that already starts and ends with `"` straight through with its
+  quotes escaped (`\"`). srt-win's parser reads those as literal quotes rather
+  than opening a quoted section, so the space splits the argument and the
+  command is truncated. `C:\Windows\System32\cmd.exe` is unaffected; shells
+  under `C:\Program Files` (Git Bash, PowerShell 7) cannot be sandboxed until
+  that round trip is fixed.
+
+Taken together: treat sandbox mode on Windows as **experimental**. It is wired
+against the runtime's contract and its decisions are covered by CI, but no
+end-to-end run on a provisioned Windows host has happened yet — the checks in
+this section are the ones to confirm first.
+
+On Windows the `srt-win` backend also needs its one-time setup (sandbox user and
+network filters). Until that is done, `--sandbox` prints what is missing —
+including the install command — and exits rather than starting an unconfined
+shell; it no longer silently falls back to an unsandboxed session.
+
+Because the runtime only reads `windows.srtWin.path` from configuration it has
+already been given, the pre-flight check cannot see it: on Windows the
+pre-flight verifies the packaged binary, and `initialize()` (which runs with the
+config applied) reports the host prerequisites.
+
 ## Platform-Specific Code Paths
 
 ### Shell Prompt Setup (`src/terminal/session.ts`)
@@ -108,4 +172,6 @@ When testing Windows support, verify:
 - [ ] MCP tools work: `takeScreenshot`, `type`, `sendKey`, `getContent`
 - [ ] Special keys work (Enter, Ctrl+C, arrows, etc.)
 - [ ] Terminal resize works
+- [ ] `--sandbox` reports missing `srt-win` prerequisites (rather than claiming
+      Windows is unsupported), and starts a sandboxed shell once they are set up
 - [ ] Clean exit on shell close

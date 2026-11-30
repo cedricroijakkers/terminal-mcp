@@ -200,11 +200,24 @@ ${bannerCmd}
     // Determine spawn command - may be wrapped by sandbox
     let spawnCmd = shell;
     let spawnArgs = args;
+    let spawnEnv = { ...process.env, ...env } as Record<string, string>;
 
     if (options.sandboxController?.isActive()) {
-      const wrapped = await options.sandboxController.wrapShellCommand(shell, args);
+      const wrapped = await options.sandboxController.wrapShellCommand(
+        shell,
+        args,
+        options.cwd
+      );
       spawnCmd = wrapped.cmd;
       spawnArgs = wrapped.args;
+      // macOS/Linux hand back `process.env`, so this is a no-op there. On
+      // Windows it is the environment for the srt-win broker only: the
+      // sandboxed child starts from a fresh `srt-sandbox` profile and gets
+      // whatever the wrapper passed as `--env` (PATH, proxy, git config), so
+      // the prompt overrides below do not reach it (see docs/windows-support.md).
+      if (wrapped.env) {
+        spawnEnv = { ...wrapped.env, ...env } as Record<string, string>;
+      }
 
       if (process.env.DEBUG_SANDBOX) {
         console.error("[sandbox-debug] Spawn command:", spawnCmd);
@@ -219,7 +232,7 @@ ${bannerCmd}
       cols,
       rows,
       cwd: options.cwd ?? process.cwd(),
-      env: { ...process.env, ...env } as Record<string, string>,
+      env: spawnEnv,
     });
 
     // Pipe PTY output to terminal emulator and listeners
